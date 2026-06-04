@@ -1,0 +1,76 @@
+{
+    "name": "cline/json",
+    "description": "Memory-efficient pull parser for large JSON sources in Laravel and PHP applications.",
+    "license": "MIT",
+    "keywords": [
+        "php",
+        "json",
+        "parser",
+        "laravel"
+    ],
+    "authors": [
+        {
+            "name": "Brian Faust",
+            "email": "brian@cline.sh"
+        }
+    ],
+    "require": {
+        "php": "^8.5.0",
+        "guzzlehttp/guzzle": "^7.10",
+        "illuminate/http": "^10.0 || ^11.0 || ^12.0 || ^13.0",
+        "psr/http-message": "^2.0"
+    },
+    "require-dev": {
+        "cline/bench": "^1.0.1",
+        "cline/coding-standard": "^2.0.1",
+        "mockery/mockery": "^1.6",
+        "orchestra/testbench": "^10.8",
+        "pestphp/pest": "^4.0",
+        "phpstan/phpstan": "^2.1",
+        "rector/rector": "^2.0",
+        "symfony/var-dumper": "^7.4.0 || ^8.0"
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "autoload": {
+        "psr-4": {
+            "Cline\\Json\\": "src/"
+        },
+        "files": [
+            "helpers.php"
+        ]
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Benchmark\\": "benchmark/",
+            "Cline\\Json\\": "tests/"
+        }
+    },
+    "config": {
+        "allow-plugins": {
+            "dealerdirect/phpcodesniffer-composer-installer": true,
+            "ergebnis/composer-normalize": true,
+            "pestphp/pest-plugin": true
+        }
+    },
+    "scripts": {
+        "bench": "php bin/bench run",
+        "bench:compare": "php bin/bench compare --against=snapshot:latest",
+        "bench:memory": "php bin/memory-bench",
+        "bench:save": "php bin/bench snapshot:save baseline",
+        "lint": "vendor/bin/ecs check --fix",
+        "refactor": "rector",
+        "test": [
+            "@test:lint",
+            "@test:type-coverage",
+            "@test:unit",
+            "@test:types",
+            "@test:refactor"
+        ],
+        "test:lint": "vendor/bin/ecs check",
+        "test:refactor": "rector --dry-run",
+        "test:type-coverage": "pest --parallel --min=80 --type-coverage",
+        "test:types": "phpstan",
+        "test:unit": "pest --parallel --min=80 --coverage"
+    }
+}

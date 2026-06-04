@@ -1,0 +1,245 @@
+#!/usr/bin/env php
+<?php declare(strict_types=1);
+
+require dirname(__DIR__).'/vendor/autoload.php';
+
+const LARGE_FIXTURE = __DIR__.'/../benchmark/Fixtures/large_data.json';
+
+/**
+ * @return array<string, callable(): int>
+ */
+function cases(): array
+{
+    $cases = [
+        'native-string-large' => static function (): int {
+            $decoded = json_decode(payload(), true, 512, JSON_THROW_ON_ERROR);
+
+            return is_array($decoded) ? count($decoded) : 0;
+        },
+        'native-file-large' => static function (): int {
+            $decoded = json_decode(fileContents(LARGE_FIXTURE), true, 512, JSON_THROW_ON_ERROR);
+
+            return is_array($decoded) ? count($decoded) : 0;
+        },
+        'parser-to-array-string-large' => static fn (): int => count(\Cline\Json\JsonParser::parse(payload())->toArray()),
+        'parser-to-array-file-large' => static fn (): int => count(\Cline\Json\JsonParser::parse(LARGE_FIXTURE)->toArray()),
+        'parser-lazy-file-large' => static fn (): int => consume(\Cline\Json\JsonParser::parse(LARGE_FIXTURE)->lazy()),
+        'parser-lazy-pointer-data-file-large' => static fn (): int => consume(\Cline\Json\JsonParser::parse(LARGE_FIXTURE)->lazyPointer('/-/data')),
+    ];
+
+    if (function_exists('simdjson_decode')) {
+        $cases = [
+            ...$cases,
+            'simdjson-string-large' => static function (): int {
+                $decoded = simdjson_decode(payload(), true, 512);
+
+                return is_array($decoded) ? count($decoded) : 0;
+            },
+            'simdjson-file-large' => static function (): int {
+                $decoded = simdjson_decode(fileContents(LARGE_FIXTURE), true, 512);
+
+                return is_array($decoded) ? count($decoded) : 0;
+            },
+        ];
+    }
+
+    return $cases;
+}
+
+/**
+ * @return array<string, int|float|string>
+ */
+function measure(string $case): array
+{
+    $runner = cases()[$case] ?? throw new \RuntimeException(sprintf('Unknown case [%s].', $case));
+
+    gc_collect_cycles();
+
+    if (function_exists('memory_reset_peak_usage')) {
+        memory_reset_peak_usage();
+    }
+
+    $baseline = memory_get_usage(true);
+    $startedAt = hrtime(true);
+    $items = $runner();
+    $durationMs = (hrtime(true) - $startedAt) / 1_000_000;
+    $peak = memory_get_peak_usage(true);
+    $ending = memory_get_usage(true);
+
+    return [
+        'case' => $case,
+        'items' => $items,
+        'baseline_bytes' => $baseline,
+        'peak_bytes' => $peak,
+        'peak_delta_bytes' => max(0, $peak - $baseline),
+        'ending_bytes' => $ending,
+        'duration_ms' => $durationMs,
+    ];
+}
+
+function payload(): string
+{
+    static $payload;
+
+    return $payload ??= fileContents(LARGE_FIXTURE);
+}
+
+function fileContents(string $path): string
+{
+    $contents = file_get_contents($path);
+
+    if ($contents === false) {
+        throw new \RuntimeException(sprintf('Unable to read fixture [%s].', $path));
+    }
+
+    return $contents;
+}
+
+function consume(iterable $iterable): int
+{
+    $count = 0;
+
+    foreach ($iterable as $value) {
+        ++$count;
+
+        if ($value instanceof \Cline\Json\Tokens\Parser) {
+            $count += consume($value);
+        }
+    }
+
+    return $count;
+}
+
+function formatBytes(int $bytes): string
+{
+    $units = ['B', 'KB', 'MB', 'GB'];
+    $value = (float) $bytes;
+    $unit = 0;
+
+    while ($value >= 1024 && isset($units[$unit + 1])) {
+        $value /= 1024;
+        ++$unit;
+    }
+
+    return sprintf('%.2f %s', $value, $units[$unit]);
+}
+
+/**
+ * @param  array<int, array<string, int|float|string>>  $results
+ */
+function render(array $results): int
+{
+    echo "Memory Benchmarks\n";
+    echo 'Fixture: '.LARGE_FIXTURE."\n\n";
+
+    $headers = ['Case', 'Peak Delta', 'Peak Total', 'Duration', 'Items'];
+    $rows = array_map(static fn (array $result): array => [
+        (string) $result['case'],
+        formatBytes((int) $result['peak_delta_bytes']),
+        formatBytes((int) $result['peak_bytes']),
+        number_format((float) $result['duration_ms'], 2).' ms',
+        number_format((int) $result['items']),
+    ], $results);
+
+    $widths = [];
+
+    foreach ($headers as $index => $header) {
+        $widths[$index] = max($widths[$index] ?? 0, strlen($header));
+    }
+
+    foreach ($rows as $row) {
+        foreach ($row as $index => $column) {
+            $widths[$index] = max($widths[$index] ?? 0, strlen($column));
+        }
+    }
+
+    $separator = '+';
+
+    foreach ($widths as $width) {
+        $separator .= str_repeat('-', $width + 2).'+';
+    }
+
+    echo $separator."\n";
+    echo '| '.padRow($headers, $widths)." |\n";
+    echo $separator."\n";
+
+    foreach ($rows as $row) {
+        echo '| '.padRow($row, $widths)." |\n";
+    }
+
+    echo $separator."\n\n";
+
+    $lowestPeak = min(array_map(static fn (array $result): int => (int) $result['peak_delta_bytes'], $results));
+
+    foreach ($results as $result) {
+        $delta = (int) $result['peak_delta_bytes'];
+        $label = (string) $result['case'];
+
+        if ($delta === $lowestPeak) {
+            echo sprintf('%s uses the least additional memory in this run.', $label)."\n";
+        }
+    }
+
+    return 0;
+}
+
+/**
+ * @param  array<int, string>  $row
+ * @param  array<int, int>  $widths
+ */
+function padRow(array $row, array $widths): string
+{
+    $columns = [];
+
+    foreach ($row as $index => $column) {
+        $columns[] = str_pad($column, $widths[$index]);
+    }
+
+    return implode(' | ', $columns);
+}
+
+/**
+ * @param  array<int, string>  $argv
+ */
+function main(array $argv): int
+{
+    if (isset($argv[1])) {
+        try {
+            echo json_encode(measure($argv[1]), JSON_THROW_ON_ERROR)."\n";
+        } catch (\Throwable $throwable) {
+            fwrite(STDERR, $throwable->getMessage()."\n");
+
+            return 1;
+        }
+
+        return 0;
+    }
+
+    $results = [];
+    $php = escapeshellarg(PHP_BINARY);
+    $script = escapeshellarg(__FILE__);
+
+    foreach (array_keys(cases()) as $case) {
+        $command = sprintf('%s %s %s', $php, $script, escapeshellarg($case));
+        $output = [];
+        $exitCode = 0;
+
+        exec($command, $output, $exitCode);
+
+        if ($exitCode !== 0 || !isset($output[0])) {
+            throw new \RuntimeException(sprintf('Memory benchmark case [%s] failed.', $case));
+        }
+
+        $decoded = json_decode(implode("\n", $output), true, 512, JSON_THROW_ON_ERROR);
+
+        if (!is_array($decoded)) {
+            throw new \RuntimeException(sprintf('Memory benchmark case [%s] returned invalid output.', $case));
+        }
+
+        $results[] = $decoded;
+    }
+
+    return render($results);
+}
+
+exit(main($argv));
